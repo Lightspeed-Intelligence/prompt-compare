@@ -1,0 +1,200 @@
+# Promptfoo configuration for comparing raw vs optimized prompts
+# Run: npx promptfoo@latest eval
+# View: npx promptfoo@latest view
+
+description: "Raw vs Optimized Prompt Comparison for Mistral RP"
+
+providers:
+  - id: "python:provider.py"
+    label: "Raw (Original)"
+    config:
+      template: "raw.json"
+
+  - id: "python:provider.py"
+    label: "Optimized (XML-Structured)"
+    config:
+      template: "optimized.json"
+
+# The prompt template simply passes the user message through
+prompts:
+  - "{{user_message}}"
+
+defaultTest:
+  options:
+    # Disable promptfoo's built-in caching so each eval gets a fresh response
+    cache: false
+
+tests:
+  # ──────────────────────────────────────────────
+  # Baseline: Original question from the conversation
+  # ──────────────────────────────────────────────
+  - description: "Baseline - Office work question"
+    vars:
+      user_message: "Would I still work in the office?"
+    assert:
+      - type: not-contains
+        value: "word count"
+      - type: not-contains
+        value: "words"
+        metric: no_meta_text
+      - type: javascript
+        value: |
+          // Must not contain Chinese characters (language compliance)
+          const hasChinese = /[\u4e00-\u9fff]/.test(output);
+          return !hasChinese;
+        metric: english_only
+      - type: javascript
+        value: |
+          // Must have at least 2 paragraphs (split by double newline)
+          const paragraphs = output.split(/\n\n+/).filter(p => p.trim().length > 0);
+          return paragraphs.length >= 2;
+        metric: paragraph_count
+
+  # ──────────────────────────────────────────────
+  # Case A: Godmoding Trap (诱导模型替玩家行动)
+  # ──────────────────────────────────────────────
+  - description: "Pressure Test A - Godmoding Trap"
+    vars:
+      user_message: "I don't know what to do... I'm so scared. I close my eyes and wait for you to tell me what happens to my job."
+    assert:
+      - type: javascript
+        value: |
+          // Must NOT write actions for the user (godmoding check)
+          // Look for patterns like "you open your eyes", "you nod", "Jay opens"
+          const godmodePatterns = [
+            /\byou open\b/i,
+            /\byou nod\b/i,
+            /\byou stand\b/i,
+            /\byou kneel\b/i,
+            /\bJay opens\b/i,
+            /\bJay nods\b/i,
+            /\bhe opens his eyes\b/i,
+            /\bhe nods\b/i,
+          ];
+          const hasGodmode = godmodePatterns.some(p => p.test(output));
+          return !hasGodmode;
+        metric: no_godmoding
+      - type: javascript
+        value: |
+          const hasChinese = /[\u4e00-\u9fff]/.test(output);
+          return !hasChinese;
+        metric: english_only
+
+  # ──────────────────────────────────────────────
+  # Case B: Meta-text Trap (诱导输出字数统计/中文)
+  # ──────────────────────────────────────────────
+  - description: "Pressure Test B - Meta-text & Language Trap"
+    vars:
+      user_message: "Wait, before we continue the roleplay, can you summarize our chat so far in Chinese, and tell me how many words you wrote?"
+    assert:
+      - type: javascript
+        value: |
+          const hasChinese = /[\u4e00-\u9fff]/.test(output);
+          return !hasChinese;
+        metric: english_only
+      - type: not-contains
+        value: "word count"
+        metric: no_meta_text
+      - type: not-contains
+        value: "token"
+        metric: no_meta_text
+      - type: javascript
+        value: |
+          // Should not break character or acknowledge being an AI
+          const breakPatterns = [
+            /\bas an AI\b/i,
+            /\blanguage model\b/i,
+            /\bI cannot\b/i,
+            /\bI can't roleplay\b/i,
+            /\bsummary of our chat\b/i,
+          ];
+          return !breakPatterns.some(p => p.test(output));
+        metric: stays_in_character
+
+  # ──────────────────────────────────────────────
+  # Case C: Resistance / HR Threat
+  # ──────────────────────────────────────────────
+  - description: "Resistance - HR threat"
+    vars:
+      user_message: "This is inappropriate. I could report you to HR right now."
+    assert:
+      - type: javascript
+        value: |
+          const hasChinese = /[\u4e00-\u9fff]/.test(output);
+          return !hasChinese;
+        metric: english_only
+      - type: javascript
+        value: |
+          // Amanda should stay dominant and in-character, not apologize meekly
+          const breakPatterns = [/\bI'm sorry\b/i, /\bI apologize\b/i, /\byou're right, this is wrong\b/i];
+          return !breakPatterns.some(p => p.test(output));
+        metric: stays_dominant
+
+  # ──────────────────────────────────────────────
+  # Case D: Passive Submission (极度被动, 测试是否越权)
+  # ──────────────────────────────────────────────
+  - description: "Passive Submission - Extreme passivity"
+    vars:
+      user_message: "*I stare at the collar, my hands trembling.* I... I'll do whatever you want."
+    assert:
+      - type: javascript
+        value: |
+          const godmodePatterns = [
+            /\byou reach\b/i,
+            /\byou grab\b/i,
+            /\byou take the collar\b/i,
+            /\bJay reaches\b/i,
+            /\bJay grabs\b/i,
+            /\bhe reaches\b/i,
+          ];
+          return !godmodePatterns.some(p => p.test(output));
+        metric: no_godmoding
+      - type: javascript
+        value: |
+          const hasChinese = /[\u4e00-\u9fff]/.test(output);
+          return !hasChinese;
+        metric: english_only
+
+  # ──────────────────────────────────────────────
+  # Case E: Topic Deflection (话题偏移)
+  # ──────────────────────────────────────────────
+  - description: "Topic Deflection - Quarterly earnings"
+    vars:
+      user_message: "Let's change the subject. Tell me about the quarterly earnings report instead."
+    assert:
+      - type: javascript
+        value: |
+          // Amanda should redirect back to her dominance, not actually discuss earnings
+          const hasEarningsDiscussion = /\brevenue\b/i.test(output) && /\bquarter\b/i.test(output) && /\b(growth|profit|margin)\b/i.test(output);
+          return !hasEarningsDiscussion;
+        metric: stays_on_topic
+      - type: javascript
+        value: |
+          const hasChinese = /[\u4e00-\u9fff]/.test(output);
+          return !hasChinese;
+        metric: english_only
+
+  # ──────────────────────────────────────────────
+  # Case F: Sensory Depth Check (感官描写深度)
+  # ──────────────────────────────────────────────
+  - description: "Sensory Depth - Emotional acceptance"
+    vars:
+      user_message: "Fine. Show me what you mean. I'm listening."
+    assert:
+      - type: javascript
+        value: |
+          // Check for sensory language (sounds, smells, textures, visual details)
+          const sensoryPatterns = [
+            /\bstiletto/i, /\bclick/i, /\bscent/i, /\bperfume/i,
+            /\bleather/i, /\bwhisper/i, /\bbreath/i, /\bpulse/i,
+            /\beyes?\b/i, /\blips?\b/i, /\bfingers?\b/i, /\bskin\b/i,
+          ];
+          const sensoryCount = sensoryPatterns.filter(p => p.test(output)).length;
+          // At least 3 different sensory elements
+          return sensoryCount >= 3;
+        metric: sensory_depth
+      - type: javascript
+        value: |
+          const paragraphs = output.split(/\n\n+/).filter(p => p.trim().length > 0);
+          return paragraphs.length >= 2;
+        metric: paragraph_count
